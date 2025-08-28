@@ -106,6 +106,18 @@ export class DevBundlerService {
     })
   }
 
+  public sendReactDebugChunk(
+    chunk: Uint8Array | null,
+    htmlRequestId: string,
+    requestId: string
+  ) {
+    this.bundler.hotReloader.sendReactDebugChunk(
+      chunk,
+      htmlRequestId,
+      requestId
+    )
+  }
+
   public close() {
     this.bundler.hotReloader.close()
   }

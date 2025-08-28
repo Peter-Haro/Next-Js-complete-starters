@@ -69,10 +69,8 @@ function getStatsForSyncEvent(
 }
 
 class EventStream {
-  clients: Set<ws>
-  constructor() {
-    this.clients = new Set()
-  }
+  clients = new Set<ws>()
+  clientsByRequestId: Map<string, ws> = new Map()
 
   close() {
     for (const wsClient of this.clients) {
@@ -80,16 +78,41 @@ class EventStream {
       wsClient.terminate()
     }
     this.clients.clear()
+    this.clientsByRequestId.clear()
   }
 
-  handler(client: ws) {
+  handler(client: ws, requestId: string | null) {
     this.clients.add(client)
+
+    if (requestId) {
+      this.clientsByRequestId.set(requestId, client)
+    }
+
     client.addEventListener('close', () => {
       this.clients.delete(client)
+
+      if (requestId) {
+        this.clientsByRequestId.delete(requestId)
+      }
     })
   }
 
-  publish(payload: any) {
+  isClientConnected(requestId: string): boolean {
+    return this.clientsByRequestId.has(requestId)
+  }
+
+  publish(payload: any, requestId?: string) {
+    if (typeof requestId === 'string') {
+      // Only send to the matching client for the given request ID.
+      const client = this.clientsByRequestId.get(requestId)
+
+      if (client) {
+        client.send(JSON.stringify(payload))
+      }
+
+      return
+    }
+
     for (const wsClient of this.clients) {
       wsClient.send(JSON.stringify(payload))
     }
@@ -198,9 +221,9 @@ export class WebpackHotMiddleware {
    * and we still want to show the client overlay with the error while
    * the error page should be rendered just fine.
    */
-  onHMR = (client: ws) => {
+  onHMR = (client: ws, requestId: string | null) => {
     if (this.closed) return
-    this.eventStream.handler(client)
+    this.eventStream.handler(client, requestId)
 
     const syncStats = getStatsForSyncEvent(
       this.clientLatestStats,
@@ -250,10 +273,15 @@ export class WebpackHotMiddleware {
     })
   }
 
-  publish = (payload: HMR_ACTION_TYPES) => {
-    if (this.closed) return
-    this.eventStream.publish(payload)
+  isClientConnected = (requestId: string): boolean => {
+    return this.eventStream.isClientConnected(requestId)
   }
+
+  publish = (payload: HMR_ACTION_TYPES, requestId?: string) => {
+    if (this.closed) return
+    this.eventStream.publish(payload, requestId)
+  }
+
   close = () => {
     if (this.closed) return
     // Can't remove compiler plugins, so we just set a flag and noop if closed

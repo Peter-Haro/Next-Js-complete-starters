@@ -413,7 +413,13 @@ export async function createHotReloaderTurbopack(
   let hmrHash = 0
 
   const clients = new Set<ws>()
+  const clientsByRequestId = new Map<string, ws>()
   const clientStates = new WeakMap<ws, ClientState>()
+
+  const initialReactDebugChunksByRequestId = new Map<
+    string,
+    (Uint8Array | null)[] | null
+  >()
 
   function sendToClient(client: ws, payload: HMR_ACTION_TYPES) {
     client.send(JSON.stringify(payload))
@@ -749,6 +755,15 @@ export async function createHotReloaderTurbopack(
         const subscriptions: Map<string, AsyncIterator<any>> = new Map()
 
         clients.add(client)
+
+        const requestId = req.url
+          ? new URL(req.url, 'http://n').searchParams.get('id')
+          : null
+
+        if (requestId) {
+          clientsByRequestId.set(requestId, client)
+        }
+
         clientStates.set(client, {
           clientIssues,
           hmrPayloads: new Map(),
@@ -763,6 +778,10 @@ export async function createHotReloaderTurbopack(
           }
           clientStates.delete(client)
           clients.delete(client)
+
+          if (requestId) {
+            clientsByRequestId.delete(requestId)
+          }
         })
 
         client.addEventListener('message', async ({ data }) => {
@@ -901,14 +920,66 @@ export async function createHotReloaderTurbopack(
           }
 
           sendToClient(client, sync)
+
+          if (requestId) {
+            const initialReactDebugChunks =
+              initialReactDebugChunksByRequestId.get(requestId)
+
+            if (initialReactDebugChunks) {
+              for (const chunk of initialReactDebugChunks) {
+                sendToClient(client, {
+                  // TODO: Send as binary frame, with the action type and request ID
+                  // as header bytes.
+                  action: HMR_ACTIONS_SENT_TO_BROWSER.REACT_DEBUG_CHUNK,
+                  requestId,
+                  base64EncodedChunk:
+                    chunk && Buffer.from(chunk).toString('base64'),
+                })
+              }
+
+              initialReactDebugChunksByRequestId.set(requestId, null)
+            }
+          }
         })()
       })
     },
 
     send(action) {
       const payload = JSON.stringify(action)
+
       for (const client of clients) {
         client.send(payload)
+      }
+    },
+
+    sendReactDebugChunk(chunk, htmlRequestId, requestId) {
+      const client = clientsByRequestId.get(htmlRequestId)
+
+      if (client) {
+        // TODO: Send as binary frame, with the action type and request ID as
+        // header bytes.
+        sendToClient(client, {
+          action: HMR_ACTIONS_SENT_TO_BROWSER.REACT_DEBUG_CHUNK,
+          requestId,
+          base64EncodedChunk: chunk && Buffer.from(chunk).toString('base64'),
+        })
+      } else if (htmlRequestId === requestId) {
+        let initialReactDebugChunks =
+          initialReactDebugChunksByRequestId.get(requestId)
+
+        if (initialReactDebugChunks === null) {
+          // The client has already received all initial chunks. It has probably
+          // disconnected in the meantime.
+          return
+        } else if (initialReactDebugChunks === undefined) {
+          // The client has not connected yet, so we buffer the chunks.
+          initialReactDebugChunksByRequestId.set(
+            requestId,
+            (initialReactDebugChunks = [])
+          )
+        }
+
+        initialReactDebugChunks.push(chunk)
       }
     },
 
@@ -1147,6 +1218,7 @@ export async function createHotReloaderTurbopack(
         wsClient.terminate()
       }
       clients.clear()
+      clientsByRequestId.clear()
     },
   }
 
